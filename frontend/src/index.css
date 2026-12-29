@@ -1,0 +1,16 @@
+@import 'tailwindcss';
+
+body { @apply bg-slate-50 text-slate-900 antialiased; }
+
+@utility card { @apply rounded-xl border border-slate-200 bg-white p-4 shadow-sm; }
+@utility btn { @apply inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-50; }
+@utility input { @apply w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm focus:border-indigo-500 focus:ring-2 focus:ring-indigo-200 focus:outline-none; }
+
+.markdown { @apply space-y-2 text-sm leading-relaxed; }
+.markdown ul { @apply list-disc pl-5; }
+.markdown ol { @apply list-decimal pl-5; }
+.markdown a { @apply break-all text-indigo-600 underline; }
+.markdown h1, .markdown h2, .markdown h3 { @apply font-semibold; }
+.markdown table { @apply block overflow-x-auto border-collapse; }
+.markdown th, .markdown td { @apply border border-slate-200 px-2 py-1 text-left; }
+.markdown pre { @apply overflow-x-auto rounded bg-slate-100 p-2; }
