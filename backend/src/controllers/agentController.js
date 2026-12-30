@@ -1,5 +1,5 @@
-import { agentProfiles, getAgentProfile } from '../agents/agentProfiles.js';
-import { runAgent } from '../agents/agentRunner.js';
+import { agentProfiles } from '../agents/agentProfiles.js';
+import { chatInConversation } from '../services/conversationService.js';
 import { AppError, formatZodError } from '../utils/errors.js';
 import { chatRequestSchema } from '../validators/requestSchemas.js';
 
@@ -10,8 +10,5 @@ export async function chat(req, res) {
   if (!parsed.success) {
     throw new AppError(formatZodError(parsed.error), { status: 400, code: 'invalid_request' });
   }
-  const profile = getAgentProfile(parsed.data.agentId);
-  if (!profile) throw new AppError('Unknown agent', { status: 404, code: 'unknown_agent' });
-
-  res.json(await runAgent({ ...parsed.data, profile }));
+  res.json(await chatInConversation(parsed.data));
 }

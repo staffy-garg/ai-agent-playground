@@ -21,6 +21,12 @@ function describe(step) {
   switch (step.type) {
     case 'user_message':
       return { title: `User message (${step.agent})`, open: true, body: <p className="text-sm">{step.content}</p> };
+    case 'memory':
+      return {
+        title: `Memory: ${step.historyMessagesSent} earlier messages loaded`,
+        open: true,
+        body: <Json value={{ stored: step.historyMessagesStored, sent: step.historyMessagesSent, omitted: step.historyMessagesOmitted }} />,
+      };
     case 'llm_request': {
       const { tools, messages, ...settings } = step.request;
       return {

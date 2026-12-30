@@ -16,13 +16,16 @@ import { buildSystemPrompt } from './agentProfiles.js';
 
 export async function runAgent({
   message,
-  history = [],
+  history = [], // earlier turns of this conversation, already trimmed
+  memory,
   profile,
   llm = groqService,
   registry = defaultRegistry,
   maxIterations = env.AGENT_MAX_ITERATIONS,
   maxToolCalls = env.AGENT_MAX_TOOL_CALLS,
+  timeoutMs = env.AGENT_TIMEOUT_MS,
 }) {
+  const signal = AbortSignal.timeout(timeoutMs); // covers all model calls
   const trace = []; // everything the Execution Inspector shows
   const toolCallsMade = [];
   const usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
@@ -37,10 +40,14 @@ export async function runAgent({
     { role: 'user', content: message },
   ];
   addStep('user_message', { content: message, agent: profile.name });
+  if (memory) addStep('memory', memory);
 
   const finish = (status, answer, iterations) => {
     addStep('final_answer', { status, content: answer });
-    return { status, answer, iterations, model: llm.model, toolCalls: toolCallsMade, usage, trace };
+    // Everything new in this turn (question, tool calls, tool results, answer),
+    // ready to be saved in conversation memory. The system prompt is not saved.
+    const turnMessages = [...messages.slice(1 + history.length), { role: 'assistant', content: answer }];
+    return { status, answer, iterations, model: llm.model, toolCalls: toolCallsMade, usage, trace, turnMessages };
   };
 
   try {
@@ -48,7 +55,7 @@ export async function runAgent({
       // 1. Send the conversation and the tool definitions to Groq.
       const request = llm.buildRequest(messages, tools);
       addStep('llm_request', { iteration, request });
-      const completion = await llm.complete(request);
+      const completion = await llm.complete(request, { signal });
 
       const { message: reply, finish_reason: finishReason } = completion.choices[0];
       for (const key of Object.keys(usage)) usage[key] += completion.usage?.[key] ?? 0;

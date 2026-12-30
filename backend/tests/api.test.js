@@ -47,6 +47,15 @@ test('chat input is validated', async () => {
   assert.equal((await post('/agent/chat', '{bad json')).status, 400);
 });
 
+test('conversation endpoints validate IDs and report missing ones', async () => {
+  const missing = '00000000-0000-4000-8000-000000000000';
+  assert.equal((await fetch(`${base}/conversations/not-an-id`)).status, 400);
+  assert.equal((await fetch(`${base}/conversations/${missing}`)).status, 404);
+  assert.equal((await fetch(`${base}/conversations/${missing}`, { method: 'DELETE' })).status, 404);
+  assert.equal((await post('/agent/chat', { message: 'x', conversationId: missing })).status, 404);
+  assert.deepEqual((await (await fetch(`${base}/conversations`)).json()).conversations, []);
+});
+
 test('a Groq outage returns a safe error with a partial trace', async () => {
   const response = await post('/agent/chat', { message: 'hello' });
   assert.equal(response.status, 502);

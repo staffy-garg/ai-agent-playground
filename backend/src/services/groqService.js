@@ -22,7 +22,7 @@ export function createGroqService({ client, model, capabilities, temperature = 0
 
   // gpt-oss and others occasionally emit a malformed tool call. Groq answers
   // with HTTP 400 "tool_use_failed"; asking again usually works.
-  async function complete(request, { maxAttempts = 3 } = {}) {
+  async function complete(request, { maxAttempts = 3, signal } = {}) {
     if (!client) {
       throw new AppError('The agent is not configured: set GROQ_API_KEY in backend/.env', {
         status: 503, code: 'llm_not_configured',
@@ -30,13 +30,16 @@ export function createGroqService({ client, model, capabilities, temperature = 0
     }
     for (let attempt = 1; ; attempt++) {
       try {
-        const completion = await client.chat.completions.create(request);
+        const completion = await client.chat.completions.create(request, { signal });
         if (!completion.choices?.[0]?.message) {
           throw new AppError('Groq returned an empty response', { status: 502, code: 'llm_error' });
         }
         return completion;
       } catch (error) {
         if (error instanceof AppError) throw error;
+        if (signal?.aborted) {
+          throw new AppError('The agent ran out of time', { status: 504, code: 'agent_timeout' });
+        }
         if (isToolUseFailure(error) && attempt < maxAttempts) {
           logger.warn('Groq tool_use_failed, retrying', { attempt });
           continue;

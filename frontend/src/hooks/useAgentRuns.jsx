@@ -1,60 +1,142 @@
-// Chat state shared by the Chat and Inspector pages. A "run" is one user message
-// plus everything that happened while answering it.
-import { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { errorMessage, sendChat } from '../services/api.js';
+// Chat state shared by the Chat, Memory and Inspector pages.
+//
+// The SERVER owns the conversation history. The browser only remembers which
+// conversation is open (its ID) and sends that ID with each new message.
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import * as api from '../services/api.js';
 
-const STORAGE_KEY = 'agent-runs';
+const RUNS_KEY = 'agent-runs'; // execution traces for the Inspector
+const ACTIVE_KEY = 'active-conversation';
 const Context = createContext(null);
+
+const newDraft = () => `draft-${crypto.randomUUID()}`; // a chat with no server ID yet
+export const isDraft = (key) => key.startsWith('draft-');
 
 function loadRuns() {
   try {
-    const saved = JSON.parse(sessionStorage.getItem(STORAGE_KEY)) ?? [];
-    // A run that was still pending when the page reloaded will never finish.
-    return saved.map((run) => (run.pending ? { ...run, pending: false, error: 'Interrupted by a page reload' } : run));
+    return JSON.parse(sessionStorage.getItem(RUNS_KEY)) ?? [];
   } catch {
     return [];
   }
 }
 
 export function AgentRunsProvider({ children }) {
+  const [activeKey, setActiveKey] = useState(() => localStorage.getItem(ACTIVE_KEY) ?? newDraft());
+  const [conversations, setConversations] = useState([]);
+  const [conversation, setConversation] = useState(null); // details of the open one
+  const [pending, setPending] = useState({}); // key -> message waiting for a reply
+  const [errors, setErrors] = useState({}); // key -> error text
+  const [notice, setNotice] = useState(null);
   const [runs, setRuns] = useState(loadRuns);
-  const busy = runs.some((run) => run.pending);
+  // Lets async code see which chat is open *now*, not when the request started.
+  const activeRef = useRef(activeKey);
 
+  const open = useCallback((key) => {
+    activeRef.current = key;
+    setActiveKey(key);
+    setNotice(null);
+    setConversation((current) => (current?.conversationId === key ? current : null));
+    if (isDraft(key)) localStorage.removeItem(ACTIVE_KEY);
+    else localStorage.setItem(ACTIVE_KEY, key);
+  }, []);
+  const startNew = useCallback(() => open(newDraft()), [open]);
+
+  const setError = (key, text) => setErrors((all) => ({ ...all, [key]: text }));
+
+  const refreshList = useCallback(async () => {
+    try {
+      setConversations(await api.getConversations());
+    } catch (error) {
+      setNotice(api.errorMessage(error));
+    }
+  }, []);
+
+  const loadConversation = useCallback(async (id) => {
+    try {
+      const data = await api.getConversation(id);
+      if (activeRef.current === id) setConversation(data);
+    } catch (error) {
+      if (activeRef.current !== id) return;
+      if (error.response?.status === 404) {
+        startNew();
+        setNotice(api.errorMessage(error));
+      } else setNotice(api.errorMessage(error));
+    }
+  }, [startNew]);
+
+  useEffect(() => { refreshList(); }, [refreshList]);
+  useEffect(() => { if (!isDraft(activeKey)) loadConversation(activeKey); }, [activeKey, loadConversation]);
   useEffect(() => {
     try {
-      sessionStorage.setItem(STORAGE_KEY, JSON.stringify(runs.slice(-10)));
+      sessionStorage.setItem(RUNS_KEY, JSON.stringify(runs.slice(-10)));
     } catch {
-      // Storage is full: history just will not survive a reload.
+      // Storage is full: traces just will not survive a reload.
     }
   }, [runs]);
 
   const send = useCallback(
     async (message, agentId) => {
-      const id = crypto.randomUUID();
-      // Previous successful turns give the model conversation memory.
-      const history = runs
-        .filter((run) => run.answer && run.status === 'completed')
-        .slice(-4)
-        .flatMap((run) => [
-          { role: 'user', content: run.message },
-          { role: 'assistant', content: run.answer.slice(0, 8000) },
-        ]);
-      const update = (changes) => setRuns((all) => all.map((r) => (r.id === id ? { ...r, ...changes, pending: false } : r)));
+      const key = activeRef.current;
+      const run = { id: crypto.randomUUID(), message, time: new Date().toISOString() };
+      setPending((all) => ({ ...all, [key]: message }));
+      setError(key, null);
+      setNotice(null);
 
-      setRuns((all) => [...all, { id, message, agentId, pending: true, time: new Date().toISOString() }]);
+      let conversationId = isDraft(key) ? undefined : key;
       try {
-        update(await sendChat({ message, agentId, history }));
+        const reply = await api.sendChat({ message, conversationId, ...(!conversationId && { agentId }) });
+        conversationId = reply.conversationId;
+        setRuns((all) => [...all, { ...run, conversationId, trace: reply.trace }]);
+        if (activeRef.current === key) open(conversationId);
+        await loadConversation(conversationId);
       } catch (error) {
         const body = error.response?.data;
-        update({ error: errorMessage(error), trace: body?.trace, toolCalls: body?.toolCalls });
+        const text = api.errorMessage(error);
+        if (body?.trace) setRuns((all) => [...all, { ...run, conversationId: body.conversationId, error: text, trace: body.trace }]);
+        if (body?.error?.code === 'conversation_not_found' && activeRef.current === key) {
+          startNew();
+          setNotice(text);
+        } else setError(key, text);
+      } finally {
+        setPending(({ [key]: done, ...rest }) => rest);
+        refreshList();
       }
     },
-    [runs],
+    [open, startNew, loadConversation, refreshList],
   );
 
-  const clear = useCallback(() => setRuns([]), []);
+  const change = useCallback(
+    async (action, id) => {
+      try {
+        await action(id);
+        setRuns((all) => all.filter((run) => run.conversationId !== id));
+        if (activeRef.current === id) {
+          if (action === api.deleteConversation) startNew();
+          else await loadConversation(id);
+        }
+      } catch (error) {
+        setNotice(api.errorMessage(error));
+      }
+      refreshList();
+    },
+    [startNew, loadConversation, refreshList],
+  );
 
-  return <Context.Provider value={{ runs, busy, send, clear }}>{children}</Context.Provider>;
+  const value = {
+    activeKey,
+    conversations,
+    conversation: conversation?.conversationId === activeKey ? conversation : null,
+    pendingMessage: pending[activeKey],
+    error: errors[activeKey],
+    notice,
+    runs,
+    open,
+    startNew,
+    send,
+    remove: (id) => change(api.deleteConversation, id),
+    clear: (id) => change(api.clearConversation, id),
+  };
+  return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 
 export const useAgentRuns = () => useContext(Context);

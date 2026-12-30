@@ -31,6 +31,7 @@ export function createApp() {
           code: known ? error.code : status === 500 ? 'internal_error' : 'bad_request',
           message: known ? error.message : status === 500 ? 'Something went wrong' : 'Invalid request body',
         },
+        ...(error.conversationId && { conversationId: error.conversationId }),
         ...(error.trace && { trace: error.trace, toolCalls: error.toolCalls }),
       }),
     );

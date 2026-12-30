@@ -1,9 +1,10 @@
-import { Bot, LayoutDashboard, MessageSquare, SearchCode, Wrench } from 'lucide-react';
+import { Bot, Brain, LayoutDashboard, MessageSquare, SearchCode, Wrench } from 'lucide-react';
 import { NavLink, Outlet } from 'react-router-dom';
 
 const links = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/chat', label: 'Agent Chat', icon: MessageSquare },
+  { to: '/memory', label: 'Memory Inspector', icon: Brain },
   { to: '/tools', label: 'Tool Explorer', icon: Wrench },
   { to: '/inspector', label: 'Execution Inspector', icon: SearchCode },
 ];

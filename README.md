@@ -38,7 +38,11 @@ Without keys the server still starts; weather and calculator tools work in the T
 | `CORS_ORIGIN` | `http://localhost:5173` | Allowed browser origin |
 | `AGENT_MAX_ITERATIONS` | `6` | Maximum model calls per request |
 | `AGENT_MAX_TOOL_CALLS` | `12` | Maximum tool runs per request |
-| `API_TIMEOUT_MS` / `GROQ_TIMEOUT_MS` | `15000` / `60000` | Timeouts |
+| `API_TIMEOUT_MS` / `GROQ_TIMEOUT_MS` | `15000` / `60000` | Timeout per external call |
+| `AGENT_TIMEOUT_MS` | `120000` | Time limit for the model calls of one request |
+| `MEMORY_MAX_MESSAGES` | `30` | Maximum earlier messages sent to the model |
+| `MEMORY_MAX_CHARS` | `16000` | Maximum size of those messages (JSON characters) |
+| `MEMORY_MAX_CONVERSATIONS` | `100` | Conversations kept; the longest idle is dropped |
 | `RATE_LIMIT_PER_MINUTE` / `AGENT_RATE_LIMIT_PER_MINUTE` | `60` / `10` | Requests per IP |
 
 If you change `PORT`, start the frontend with `BACKEND_URL=http://127.0.0.1:<port>`.
@@ -65,11 +69,11 @@ agents/agentRunner  <--->  services/groqService   tools/registry  (allowlist + Z
 | `routes/`, `controllers/` | HTTP layer |
 | `agents/` | Agent profiles, system prompt, the loop |
 | `tools/` | Tool definitions (what the model sees) and the registry |
-| `services/` | What the tools actually do, plus the Groq client |
+| `services/` | What the tools actually do, the Groq client, and conversation memory |
 | `validators/` | Zod schemas |
 | `utils/` | Errors, timeouts, logging, secret redaction |
 
-The frontend has four pages: Dashboard, Agent Chat, Tool Explorer and Execution Inspector.
+The frontend has five pages: Dashboard, Agent Chat, Memory Inspector, Tool Explorer and Execution Inspector.
 An **agent** here is just a system prompt plus a list of allowed tools
 (`agents/agentProfiles.js`): Weather, Search, Calculator and Multi-Tool.
 
@@ -206,17 +210,103 @@ include HTTP headers, where the key is.
 | Compare Delhi and Mumbai, which is warmer? | `getWeather` twice |
 | Ludhiana weather, latest AI news and 18% GST on 5000? | `getWeather` + `webSearch` + `calculateGST` |
 
-Chat history lives in the browser tab (session storage); execution counts reset when the backend restarts.
+Conversations and execution counts live in backend memory and reset when the backend restarts.
 
-## 8. Automated tests
+## 8. Agent memory and conversation state
+
+A language model remembers **nothing** between API calls. "Memory" means that your server stores the
+earlier messages and sends them again with each new question.
+
+- **Conversation state** is everything the server keeps about one chat: ID, agent, messages, creation
+  and update times, and status (`active`, or `processing` while a reply is being generated).
+- **Agent memory** is the part of that state the model gets to see.
+
+| | Short-term memory (built here) | Long-term memory (not built) |
+|---|---|---|
+| Scope | One conversation | Across conversations |
+| Content | Recent messages as they were | Selected facts or summaries |
+| Storage | A JavaScript `Map` | A database, often with search |
+| Lifetime | Until delete, clear or restart | Survives restarts |
+
+So a name given in one conversation is unknown in another.
+
+### How conversation IDs work
+
+Send a message without `conversationId` and the server creates one (a random UUID) and returns it.
+Send that ID with later messages to continue. The browser stores only the ID of the open chat
+(`localStorage`); the messages stay on the server. An unknown ID returns 404 and is never recreated.
+
+### What happens on each message
+
+1. Validate the body. Only `conversationId`, `message` and `agentId` are accepted, so a client cannot
+   send its own history, `system` messages or fake tool results.
+2. Find or create the conversation, then wait for its **lock**. Two messages for one conversation are
+   processed one after the other; different conversations run at the same time.
+3. `services/contextService.js` picks the history to send.
+4. The system prompt, that history and the new message go to the existing agent loop.
+5. On success the whole turn is saved: user message, assistant `tool_calls`, `tool` results and answer.
+
+A failed request saves nothing, so you can send it again. (Tools that already ran are not undone; all
+current tools only read or calculate.) Deleting or clearing a conversation while it is replying
+discards that reply.
+
+### Tool calls in history
+
+An assistant message with `tool_calls` and its `tool` messages (matched by `tool_call_id`) must travel
+together, or Groq rejects the request. History is therefore trimmed by whole **turns**, newest first.
+If a turn is too big (long search results), only its question and final answer are sent. Older turns
+are then left out, although they remain visible in the Memory Inspector. Limits are counted in messages
+and characters, which only approximates tokens.
+
+A conversation keeps the agent it started with, so its old tool calls always match the offered tools.
+
+### API
+
+| Method and path | Purpose |
+|---|---|
+| `POST /api/agent/chat` | Body `{ "conversationId"?, "message", "agentId"? }`. `agentId` applies only to a new conversation |
+| `GET /api/conversations` | List with titles, times and message counts |
+| `GET /api/conversations/:id` | Messages, counts, and `inContext` for each message |
+| `DELETE /api/conversations/:id` | Delete |
+| `POST /api/conversations/:id/clear` | Remove the messages but keep the ID |
+
+The chat response contains `conversationId`, `answer` (the assistant reply), `status`, `iterations`,
+`toolCalls`, `usage`, `trace` and `memory` (`historyMessagesStored`, `Sent`, `Omitted`).
+Errors are `{ "error": { "code", "message" } }`: 400 invalid input or ID, 404 unknown conversation,
+429 rate limit or busy conversation, 502/504 Groq failure or timeout.
+
+### Testing memory in the browser
+
+In **Agent Chat**, send these one at a time, waiting for each reply:
+
+1. `My name is Rahul.` then `What is my name?` - answers Rahul.
+2. **New conversation**, `What is my name?` - does not know.
+3. `I want to visit Delhi.` then `What's the weather there?` - weather call for Delhi.
+4. `What about Mumbai?` then `Compare both cities.` - compares both.
+5. Open **Memory Inspector** and check the tool call and matching result.
+6. Delete a conversation from the sidebar.
+7. Restart the backend and reload: the conversations are gone.
+
+Model replies vary, so exact wording and tool choices can differ.
+
+### Limitations
+
+- Everything is lost on restart, including with `npm run dev` when a backend file changes.
+- One server process only; a second instance would not see the same conversations.
+- **No users or authentication**: anyone who can reach the API can list and read all conversations.
+- At most 200 stored messages per conversation; older turns are dropped.
+- Earlier weather or search results can be out of date when reused.
+
+## 9. Automated tests
 
 ```bash
 cd backend
 npm test            # offline: parser, registry, agent loop (scripted fake model), API routes
 npm run test:live   # real APIs; search and agent checks are skipped without keys
+npm run test:memory # memory scenarios against real Groq, on its own server (port 4600)
 ```
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
 | Problem | Cause |
 |---|---|

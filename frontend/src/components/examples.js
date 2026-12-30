@@ -1,4 +1,12 @@
 export const exampleGroups = [
+  { title: 'Memory (send in order)', questions: [
+    'My name is Rahul.',
+    'What is my name?',
+    'I want to visit Delhi.',
+    "What's the weather there?",
+    'What about Mumbai?',
+    'Compare both cities.',
+  ] },
   { title: 'Weather', questions: [
     "What's the weather in Ludhiana?",
     "What's the weather forecast for Delhi for the next three days?",
